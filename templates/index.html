@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SnS Lead Finder — Reactive Command Center</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+  <style>[x-cloak] { display: none !important; }</style>
+</head>
+<body class="bg-slate-100 text-slate-900 min-h-screen antialiased" x-data="leadApp()" x-init="init()">
+
+  <!-- Sticky Top Command Bar -->
+  <header class="sticky top-0 z-40 bg-slate-950 text-white border-b border-slate-800 shadow-lg">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-4">
+      <div class="flex items-center gap-3.5">
+        <div class="relative flex h-3.5 w-3.5">
+          <span x-show="state.running" x-cloak class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+          <span class="relative inline-flex rounded-full h-3.5 w-3.5" :class="state.running ? 'bg-emerald-400' : 'bg-slate-600'"></span>
+        </div>
+        <div>
+          <div class="flex items-center gap-2.5">
+            <h1 class="text-base sm:text-lg font-bold tracking-tight">SnS Lead Finder</h1>
+            <span class="text-[10px] uppercase tracking-widest px-2.5 py-0.5 rounded-full font-bold border"
+                  :class="state.running ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' : 'bg-slate-800 text-slate-400 border-slate-700'"
+                  x-text="state.running ? 'LIVE EXTRACTING' : 'IDLE'"></span>
+          </div>
+          <p class="text-xs text-slate-300 mt-0.5 font-medium" x-text="state.status"></p>
+        </div>
+      </div>
+
+      <!-- Live Telemetry + Stop + Reset Cache + Clear Buttons -->
+      <div class="flex flex-wrap items-center gap-2.5">
+        <div x-show="state.running || state.saved_session > 0" x-cloak
+             class="bg-slate-900 border border-slate-800 px-3.5 py-1.5 rounded-xl text-xs">
+          <div class="flex items-center gap-3">
+            <span>New Saved: <b class="text-emerald-400 text-sm" x-text="state.saved_session"></b></span>
+            <span class="text-slate-600">|</span>
+            <span>Blocks Left: <b class="text-amber-300 text-sm" x-text="state.cells_left"></b></span>
+          </div>
+          <div class="text-[11px] text-slate-400 truncate max-w-[240px] mt-0.5"
+               x-show="state.last_place" x-text="'Latest: ' + state.last_place"></div>
+        </div>
+
+        <button x-show="state.running" x-cloak @click="stopSearch()" :disabled="stopping" type="button"
+                class="bg-rose-600 hover:bg-rose-500 active:scale-95 disabled:opacity-60 text-white font-bold px-4 py-2.5 rounded-xl text-xs sm:text-sm shadow-md cursor-pointer transition flex items-center gap-2">
+          <span class="inline-block w-2.5 h-2.5 bg-white rounded-xs"></span>
+          <span x-text="stopping ? 'Stopping...' : 'Stop Search'"></span>
+        </button>
+
+        <button x-show="!state.running && leads.length > 0" x-cloak @click="resetGrid()" type="button"
+                title="Re-scan already searched cities deeper without deleting saved leads"
+                class="bg-slate-800 hover:bg-indigo-900/80 border border-slate-700 hover:border-indigo-600 text-slate-200 hover:text-white font-semibold px-3.5 py-2.5 rounded-xl text-xs cursor-pointer transition">
+          Re-scan Deeper
+        </button>
+
+        <button x-show="!state.running && leads.length > 0" x-cloak @click="clearAll()" type="button"
+                class="bg-slate-800 hover:bg-rose-900/80 border border-slate-700 hover:border-rose-700 text-slate-200 hover:text-white font-semibold px-3.5 py-2.5 rounded-xl text-xs cursor-pointer transition">
+          Clear Page &amp; Data
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-4 sm:px-6 py-5 space-y-5">
+
+    <!-- Collapsible Extraction Launcher -->
+    <div class="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-visible">
+      <button @click="launcherOpen = !launcherOpen" type="button"
+              class="w-full px-5 py-4 font-bold text-sm sm:text-base flex items-center justify-between bg-slate-50/80 hover:bg-slate-50 rounded-t-2xl transition cursor-pointer text-left">
+        <span class="flex items-center gap-2.5 text-slate-900">
+          <span class="w-6 h-6 rounded-lg bg-indigo-600 text-white inline-flex items-center justify-center text-sm font-bold"
+                x-text="launcherOpen ? '−' : '+'"></span>
+          <span>New City &amp; Niche Extraction</span>
+        </span>
+        <span class="text-xs font-medium text-slate-500" x-text="launcherOpen ? 'Hide search setup' : 'Expand to add more places'"></span>
+      </button>
+
+      <form x-show="launcherOpen" @submit.prevent="startSearch()" class="p-5 border-t border-slate-200 space-y-4">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <!-- City Input with Live Autosuggest Dropdown -->
+          <div class="relative" @click.outside="citySuggestions = []">
+            <label class="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">1. Target City Name *</label>
+            <input x-model="form.city"
+                   @input="form.bbox = null"
+                   @input.debounce.300ms="fetchCitySuggestions()"
+                   @focus="if (form.city.length >= 2) fetchCitySuggestions()"
+                   autocomplete="off"
+                   placeholder="Start typing city... e.g. Ind, Bho, Jai"
+                   required
+                   class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+
+            <div x-show="citySuggestions.length > 0" x-cloak
+                 class="absolute left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-xl z-50 overflow-hidden divide-y divide-slate-100 max-h-64 overflow-y-auto">
+              <template x-for="s in citySuggestions" :key="s.label">
+                <button type="button"
+                        @click="selectCitySuggestion(s)"
+                        class="w-full text-left px-3.5 py-2.5 text-sm hover:bg-indigo-50 transition flex items-center justify-between gap-2 cursor-pointer">
+                  <span class="font-bold text-slate-900" x-text="s.city"></span>
+                  <span class="text-xs text-slate-500 truncate" x-text="s.label"></span>
+                </button>
+              </template>
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">2. Custom Niches (Optional, comma separated)</label>
+            <input x-model="form.custom" placeholder="e.g. Solar installer, Modular kitchen, IVF clinic"
+                   class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+          </div>
+        </div>
+
+        <div class="border border-slate-200 rounded-xl p-4 bg-slate-50/80 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <label class="font-bold text-sm text-slate-800 flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" @change="toggleAllCats($event.target.checked)" class="w-4 h-4 rounded text-indigo-600" />
+              <span>Select Every Google Maps Category</span>
+            </label>
+            <input x-model="catFilter" type="text" placeholder="Filter categories..."
+                   class="border border-slate-300 rounded-xl px-3 py-1.5 text-xs bg-white w-60 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+          </div>
+
+          <div class="max-h-72 overflow-y-auto space-y-3 pr-1">
+            {% for group, items in categories.items() %}
+            <fieldset class="bg-white border border-slate-200 rounded-xl p-3">
+              <label class="font-bold text-xs uppercase tracking-wider text-indigo-700 flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" @change="toggleGroup($el, $event.target.checked)" class="w-3.5 h-3.5 rounded text-indigo-600" />
+                <span>All {{ group }} ({{ items|length }})</span>
+              </label>
+              <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 mt-2.5 text-xs">
+                {% for item in items %}
+                <label x-show="!catFilter || '{{ item|lower }}'.includes(catFilter.toLowerCase())"
+                       class="flex items-center gap-2 text-slate-700 hover:text-slate-950 cursor-pointer">
+                  <input type="checkbox" value="{{ item }}" x-model="form.categories" class="rounded text-indigo-600" />
+                  <span class="truncate">{{ item }}</span>
+                </label>
+                {% endfor %}
+              </div>
+            </fieldset>
+            {% endfor %}
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <button type="submit" :disabled="starting"
+                  class="rounded-xl px-6 py-2.5 text-sm font-bold bg-indigo-600 hover:bg-indigo-500 active:scale-95 disabled:opacity-60 text-white shadow-sm transition cursor-pointer">
+            <span x-text="starting ? 'Starting...' : 'Start Unlimited Extraction'"></span>
+          </button>
+          <span class="text-xs text-slate-500">Auto-subdivides dense areas so new places keep flowing endlessly below.</span>
+        </div>
+      </form>
+    </div>
+
+    <!-- Clickable Scraped Cities Bar -->
+    <section class="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm">
+      <div class="flex items-center justify-between mb-2.5">
+        <span class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Scraped Cities (Click to Filter Instantly)</span>
+        <button x-show="cityFilter" x-cloak @click="cityFilter = ''" type="button"
+                class="text-xs text-indigo-600 hover:underline font-semibold cursor-pointer">
+          Reset city filter
+        </button>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" @click="cityFilter = ''"
+                class="px-3.5 py-1.5 rounded-full text-xs font-bold border transition cursor-pointer"
+                :class="!cityFilter ? 'bg-slate-900 text-white border-slate-900' : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'">
+          All Cities (<span x-text="leads.length"></span>)
+        </button>
+        <template x-for="c in cityStats" :key="c.city">
+          <button type="button" @click="cityFilter = c.city"
+                  class="px-3.5 py-1.5 rounded-full text-xs font-bold border transition cursor-pointer"
+                  :class="cityFilter === c.city ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-indigo-50 text-indigo-900 border-indigo-200 hover:bg-indigo-100'">
+            <span x-text="c.city"></span> (<span x-text="c.count"></span>)
+          </button>
+        </template>
+      </div>
+    </section>
+
+    <!-- Instant Status Tabs + Search + Export -->
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <nav class="flex flex-wrap gap-1.5">
+        <template x-for="t in tabList" :key="t.key">
+          <button type="button" @click="activeTab = t.key"
+                  class="rounded-xl px-3.5 py-2 text-xs sm:text-sm font-semibold transition cursor-pointer"
+                  :class="activeTab === t.key ? 'bg-indigo-600 text-white shadow-xs' : 'bg-white border border-slate-200 text-slate-800 hover:bg-slate-50'">
+            <span x-text="t.label"></span> (<span x-text="tabCounts[t.key]"></span>)
+          </button>
+        </template>
+      </nav>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <input x-model="searchQuery" type="text" placeholder="Instant filter name, phone, area..."
+               class="border border-slate-300 rounded-xl px-3.5 py-2 text-sm bg-white w-60 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        <a :href="'/export?tab=' + encodeURIComponent(activeTab) + '&city=' + encodeURIComponent(cityFilter) + '&q=' + encodeURIComponent(searchQuery)"
+           class="rounded-xl px-4 py-2 text-xs sm:text-sm font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs transition">
+          Export CSV
+        </a>
+      </div>
+    </div>
+
+    <!-- Single Continuous Stream of Leads (Oldest at Top, Newest Appended Below) -->
+    <div class="space-y-3.5">
+      <template x-for="(r, idx) in filteredLeads" :key="r.id">
+        <article class="bg-white border border-slate-200 hover:border-slate-300 rounded-2xl p-5 shadow-xs transition space-y-3">
+          <div class="flex flex-wrap justify-between gap-4">
+            <div class="space-y-1.5 flex-1 min-w-[260px]">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-xs font-mono font-bold text-slate-400" x-text="'#' + (idx + 1)"></span>
+                <h2 class="font-bold text-base sm:text-lg text-slate-900" x-text="r.name"></h2>
+                <button type="button" @click="cityFilter = r.city"
+                        class="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 hover:bg-indigo-100 hover:text-indigo-800 font-semibold transition cursor-pointer"
+                        x-text="r.city"></button>
+
+                <template x-if="r.rating">
+                  <span class="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full">
+                    &#9733; <span x-text="r.rating"></span> (<span x-text="r.reviews || 0"></span> reviews)
+                  </span>
+                </template>
+                <template x-if="!r.rating">
+                  <span class="text-xs font-semibold text-slate-500 bg-slate-100 border border-slate-200 px-2.5 py-0.5 rounded-full">Unrated</span>
+                </template>
+              </div>
+
+              <p class="text-xs text-slate-500 font-medium">
+                <span x-text="r.category || r.searched"></span>
+                <span class="text-slate-400" x-text="' • searched: ' + r.searched"></span>
+              </p>
+              <p class="text-sm text-slate-700" x-text="r.address || 'Address not listed'"></p>
+
+              <div class="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5">
+                <span class="text-sm font-bold text-slate-900 font-mono" x-text="r.phone || 'No phone listed'"></span>
+                <span class="text-sm break-all">
+                  <template x-if="r.website">
+                    <span>
+                      <a class="text-indigo-600 hover:text-indigo-800 underline font-semibold" :href="r.website" target="_blank" rel="noopener" x-text="r.website"></a>
+                      <span x-show="r.site_type === 'social'" class="ml-1.5 text-[11px] px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 font-bold">Social / Directory Only</span>
+                    </span>
+                  </template>
+                  <template x-if="!r.website">
+                    <span class="text-[11px] px-2.5 py-0.5 rounded-md bg-rose-100 text-rose-800 font-extrabold tracking-wide">NO WEBSITE</span>
+                  </template>
+                </span>
+              </div>
+            </div>
+
+            <!-- Instant Reactive CRM Counter Box -->
+            <div class="text-xs text-right bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 h-fit space-y-1 min-w-[145px]">
+              <div class="text-slate-600">
+                Calls: <b class="text-slate-900" x-text="r.calls"></b> &bull;
+                Follow-ups: <b class="text-slate-900" x-text="r.followups"></b>
+              </div>
+              <div class="uppercase font-extrabold tracking-wider text-indigo-600" x-text="(r.status || 'new').replace('_', ' ')"></div>
+              <div class="text-[11px] text-slate-400" x-show="r.last_called" x-text="'Last: ' + r.last_called"></div>
+            </div>
+          </div>
+
+          <!-- Instant Action Buttons (Including Direct One-Click Google Maps Button) & Inline Notes -->
+          <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <a x-show="r.phone && r.status !== 'not_interested'"
+                 @click="leadAction(r, 'call')"
+                 :href="'tel:' + r.phone"
+                 class="rounded-xl px-3.5 py-2 text-xs sm:text-sm font-semibold bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white transition cursor-pointer">
+                Call <span x-text="r.phone"></span>
+              </a>
+              <a x-show="r.maps_url"
+                 :href="r.maps_url"
+                 target="_blank"
+                 rel="noopener"
+                 class="rounded-xl px-3.5 py-2 text-xs sm:text-sm font-semibold bg-sky-50 hover:bg-sky-100 active:scale-95 text-sky-800 border border-sky-200 transition cursor-pointer inline-flex items-center gap-1">
+                <span>Google Maps</span>
+                <span aria-hidden="true">&#8599;</span>
+              </a>
+              <button type="button" @click="leadAction(r, 'followup')"
+                      class="rounded-xl px-3.5 py-2 text-xs sm:text-sm font-semibold bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-800 transition cursor-pointer">
+                + Follow-up
+              </button>
+              <button type="button" @click="leadAction(r, 'interested')"
+                      class="rounded-xl px-3.5 py-2 text-xs sm:text-sm font-semibold bg-indigo-50 hover:bg-indigo-100 active:scale-95 text-indigo-800 border border-indigo-200 transition cursor-pointer">
+                Interested
+              </button>
+              <button type="button" @click="leadAction(r, 'not_interested')"
+                      class="rounded-xl px-3.5 py-2 text-xs sm:text-sm font-semibold bg-rose-50 hover:bg-rose-100 active:scale-95 text-rose-800 border border-rose-200 transition cursor-pointer">
+                Not Interested
+              </button>
+              <button x-show="r.status !== 'new'" type="button" @click="leadAction(r, 'new')"
+                      class="rounded-xl px-3.5 py-2 text-xs sm:text-sm font-semibold bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-800 transition cursor-pointer">
+                Reset
+              </button>
+            </div>
+
+            <form @submit.prevent="saveNote(r)" class="flex gap-1.5 flex-1 min-w-[240px] max-w-md">
+              <input x-model="r.notes" placeholder="Write call notes..."
+                     class="flex-1 border border-slate-300 rounded-xl px-3 py-1.5 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              <button type="submit"
+                      class="rounded-xl px-3 py-1.5 text-xs font-semibold transition cursor-pointer"
+                      :class="r._saved ? 'bg-emerald-600 text-white' : 'bg-slate-100 hover:bg-slate-200 text-slate-800'"
+                      x-text="r._saved ? 'Saved!' : 'Save Note'"></button>
+            </form>
+          </div>
+
+          <!-- Expandable Google Maps Details & Photos -->
+          <div class="pt-1">
+            <button type="button" @click="r._open = !r._open"
+                    class="text-xs font-bold text-indigo-600 hover:text-indigo-800 cursor-pointer select-none inline-flex items-center gap-1">
+              <span x-text="r._open ? '▾ Hide details & photos' : '▸ View all Google Maps details & photos'"></span>
+            </button>
+
+            <div x-show="r._open" x-cloak class="mt-2.5 p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-2 text-xs">
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+                <p x-show="r.emails" class="break-all"><b class="text-slate-700">Email:</b> <span x-text="r.emails"></span></p>
+                <p x-show="r.socials" class="break-all"><b class="text-slate-700">Social links:</b> <span x-text="r.socials"></span></p>
+                <p x-show="r.hours"><b class="text-slate-700">Hours:</b> <span x-text="r.hours"></span></p>
+                <p x-show="r.plus_code"><b class="text-slate-700">Plus code:</b> <span x-text="r.plus_code"></span></p>
+                <p x-show="r.scraped_at"><b class="text-slate-700">Collected:</b> <span x-text="r.scraped_at"></span></p>
+              </div>
+              <p x-show="r.details" class="whitespace-pre-line text-slate-600 pt-1 border-t border-slate-200">
+                <b class="text-slate-700">About &amp; Highlights:</b> <span x-text="r.details"></span>
+              </p>
+              <div x-show="getPhotos(r).length > 0" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5 pt-2">
+                <template x-for="src in getPhotos(r)" :key="src">
+                  <button type="button" @click="lightboxSrc = src"
+                          class="group relative overflow-hidden rounded-xl border border-slate-200 bg-slate-200 aspect-video cursor-pointer">
+                    <img loading="lazy" referrerpolicy="no-referrer" :src="src" alt="Place photo"
+                         class="h-full w-full object-cover group-hover:scale-105 transition duration-200" />
+                  </button>
+                </template>
+              </div>
+            </div>
+          </div>
+        </article>
+      </template>
+
+      <div x-show="filteredLeads.length === 0" x-cloak class="bg-white border border-slate-200 rounded-2xl p-12 text-center space-y-2">
+        <p class="text-base font-bold text-slate-700">No leads in this view yet</p>
+        <p class="text-xs text-slate-500">Expand <b>New City &amp; Niche Extraction</b> above, enter a city, and click <b>Start Unlimited Extraction</b>.</p>
+      </div>
+    </div>
+  </main>
+
+  <!-- Full-Screen Photo Lightbox -->
+  <div x-show="lightboxSrc" x-cloak @click="lightboxSrc = ''"
+       class="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
+    <button type="button" @click="lightboxSrc = ''" class="absolute top-5 right-6 text-white text-3xl font-bold hover:text-slate-300 cursor-pointer">&times;</button>
+    <img :src="lightboxSrc" @click.stop alt="Preview" class="max-h-[90vh] max-w-[92vw] rounded-xl shadow-2xl border border-slate-700" />
+  </div>
+
+  <script>
+    function leadApp() {
+      return {
+        state: { running: false, status: "Loading...", saved_session: 0, cells_left: 0, last_place: "" },
+        leads: [],
+        maxRowid: 0,
+        activeTab: "all",
+        cityFilter: "",
+        searchQuery: "",
+        catFilter: "",
+        citySuggestions: [],
+        launcherOpen: true,
+        starting: false,
+        stopping: false,
+        lightboxSrc: "",
+        form: { city: "", bbox: null, custom: "", categories: [] },
+        tabList: [
+          { key: "all", label: "All" },
+          { key: "no_website", label: "No website" },
+          { key: "unrated", label: "Unrated" },
+          { key: "new", label: "New" },
+          { key: "called", label: "Called" },
+          { key: "interested", label: "Interested" },
+          { key: "not_interested", label: "Not interested" }
+        ],
+
+        async init() {
+          await this.fetchIncremental();
+          if (this.leads.length > 0 && !this.state.running) {
+            this.launcherOpen = false;
+          }
+          setInterval(() => this.fetchIncremental(), 2000);
+        },
+
+        async fetchCitySuggestions() {
+          const q = this.form.city.trim();
+          if (q.length < 2) {
+            this.citySuggestions = [];
+            return;
+          }
+          try {
+            const res = await fetch(`/api/cities?q=${encodeURIComponent(q)}`);
+            const data = await res.json();
+            this.citySuggestions = data.suggestions || [];
+          } catch (e) {
+            this.citySuggestions = [];
+          }
+        },
+
+        selectCitySuggestion(s) {
+          this.form.city = s.label;
+          this.form.bbox = s.bbox || null;
+          this.citySuggestions = [];
+        },
+
+        async fetchIncremental() {
+          try {
+            const res = await fetch(`/api/leads?after_rowid=${this.maxRowid}`);
+            const data = await res.json();
+            this.state = data.state;
+            if (!data.state.running) this.stopping = false;
+
+            if (data.new_leads && data.new_leads.length > 0) {
+              for (const item of data.new_leads) {
+                if (!this.leads.some(existing => existing.id === item.id)) {
+                  item._open = false;
+                  item._saved = false;
+                  this.leads.push(item);
+                }
+                if (item.rowid > this.maxRowid) {
+                  this.maxRowid = item.rowid;
+                }
+              }
+            }
+          } catch (e) {}
+        },
+
+        get cityStats() {
+          const map = {};
+          for (const r of this.leads) {
+            if (!r.city) continue;
+            map[r.city] = (map[r.city] || 0) + 1;
+          }
+          return Object.entries(map)
+            .map(([city, count]) => ({ city, count }))
+            .sort((a, b) => b.count - a.count);
+        },
+
+        get tabCounts() {
+          const base = this.cityFilter ? this.leads.filter(r => r.city === this.cityFilter) : this.leads;
+          return {
+            all: base.filter(r => r.status !== "not_interested").length,
+            no_website: base.filter(r => r.site_type !== "website" && r.status !== "not_interested").length,
+            unrated: base.filter(r => (!r.rating || r.reviews === "" || r.reviews === "0") && r.status !== "not_interested").length,
+            new: base.filter(r => r.status === "new" && r.calls === 0).length,
+            called: base.filter(r => r.calls > 0 && r.status === "new").length,
+            interested: base.filter(r => r.status === "interested").length,
+            not_interested: base.filter(r => r.status === "not_interested").length
+          };
+        },
+
+        get filteredLeads() {
+          const q = this.searchQuery.trim().toLowerCase();
+          return this.leads.filter(r => {
+            if (this.cityFilter && r.city !== this.cityFilter) return false;
+            if (this.activeTab === "all" && r.status === "not_interested") return false;
+            if (this.activeTab === "no_website" && (r.site_type === "website" || r.status === "not_interested")) return false;
+            if (this.activeTab === "unrated" && ((r.rating && r.reviews !== "" && r.reviews !== "0") || r.status === "not_interested")) return false;
+            if (this.activeTab === "new" && !(r.status === "new" && r.calls === 0)) return false;
+            if (this.activeTab === "called" && !(r.calls > 0 && r.status === "new")) return false;
+            if (this.activeTab === "interested" && r.status !== "interested") return false;
+            if (this.activeTab === "not_interested" && r.status !== "not_interested") return false;
+
+            if (q) {
+              const hay = [r.name, r.phone, r.address, r.city, r.category, r.searched].join(" ").toLowerCase();
+              if (!hay.includes(q)) return false;
+            }
+            return true;
+          });
+        },
+
+        getPhotos(r) {
+          return (r.photos || "").split("\n").filter(Boolean);
+        },
+
+        toggleAllCats(checked) {
+          const allBoxes = document.querySelectorAll("fieldset input[type='checkbox'][value]");
+          this.form.categories = checked ? Array.from(allBoxes).map(b => b.value) : [];
+        },
+
+        toggleGroup(el, checked) {
+          const fieldset = el.closest("fieldset");
+          const vals = Array.from(fieldset.querySelectorAll("input[type='checkbox'][value]")).map(b => b.value);
+          if (checked) {
+            this.form.categories = Array.from(new Set([...this.form.categories, ...vals]));
+          } else {
+            this.form.categories = this.form.categories.filter(v => !vals.includes(v));
+          }
+        },
+
+        async startSearch() {
+          this.starting = true;
+          this.citySuggestions = [];
+          try {
+            const res = await fetch("/api/start", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(this.form)
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              alert(data.detail || "Could not start search");
+            } else {
+              this.state = data.state;
+            }
+          } finally {
+            this.starting = false;
+          }
+        },
+
+        async stopSearch() {
+          this.stopping = true;
+          const res = await fetch("/api/stop", { method: "POST" });
+          const data = await res.json();
+          this.state = data.state;
+        },
+
+        async resetGrid() {
+          const res = await fetch("/api/reset-grid", { method: "POST" });
+          const data = await res.json();
+          if (!res.ok) {
+            alert(data.detail || "Could not reset grid");
+            return;
+          }
+          this.state = data.state;
+        },
+
+        async clearAll() {
+          if (!confirm("Clear all scraped leads and reset search history? This cannot be undone.")) return;
+          const res = await fetch("/api/clear", { method: "POST" });
+          const data = await res.json();
+          if (!res.ok) {
+            alert(data.detail || "Could not clear data");
+            return;
+          }
+          this.leads = [];
+          this.maxRowid = 0;
+          this.cityFilter = "";
+          this.state = data.state;
+          this.launcherOpen = true;
+        },
+
+        async leadAction(r, action) {
+          if (action === "call") {
+            r.calls = Number(r.calls || 0) + 1;
+            r.last_called = "Just now";
+          } else if (action === "followup") {
+            r.followups = Number(r.followups || 0) + 1;
+          } else if (["interested", "not_interested", "new"].includes(action)) {
+            r.status = action;
+            if (r.phone) {
+              for (const other of this.leads) {
+                if (other.phone === r.phone) other.status = action;
+              }
+            }
+          }
+
+          const res = await fetch("/api/lead", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: r.id, action })
+          });
+          const data = await res.json();
+          if (data.lead) {
+            r.calls = data.lead.calls;
+            r.followups = data.lead.followups;
+            r.status = data.lead.status;
+            r.last_called = data.lead.last_called;
+          }
+        },
+
+        async saveNote(r) {
+          r._saved = true;
+          await fetch("/api/lead", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: r.id, action: "notes", notes: r.notes })
+          });
+          setTimeout(() => { r._saved = false; }, 1200);
+        }
+      };
+    }
+  </script>
+</body>
+</html>

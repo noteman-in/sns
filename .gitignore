@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+leads.db
+leads.db-shm
+leads.db-wal
+.DS_Store
